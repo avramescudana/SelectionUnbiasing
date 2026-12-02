@@ -110,10 +110,10 @@ def pt_subdir(pt_min, pt_max):
 
 def parse_tag(tag):
     """What follows the pT bin in the ROOT file names ("", "10M", "lognormal", "lognormal_10M",
-    "quench_out_4M") -> (bias, sample). Neither "lognormal" nor "quench" means the default
+    "quench_out_4M", "eloss_eb10_s1_4M") -> (bias, sample). None of "lognormal", "quench", "eloss" means the default
     power-law bias; sample is "" if untagged."""
     parts = [p for p in tag.split("_") if p]
-    bias = next((b for b in ("lognormal", "quench") if b in parts), "powerlaw")
+    bias = next((b for b in ("lognormal", "quench", "eloss") if b in parts), "powerlaw")
     sample = "_".join(p for p in parts if p != bias)
     return bias, sample
 

@@ -128,3 +128,25 @@ UNBIAS_TAG=4M_hipt UNBIAS_QUENCH_PARAMS=out ./runQuench.sh ../Output/MCOutput_4M
 ```
 
 The mean-pT comparison is in `compare_bias.ipynb`, section "Mean jet pT: quenching bias".
+
+# Energy-loss bias by removing particles
+
+**Where:** `startBasis()` with `biasType = 3` (block "Particle removal" in the event loop). Run it with `runEloss.sh` (driver `driveBinsEloss.C`). Plots and the derivation are in `eloss_bias.ipynb`.
+
+**How:** every jet ($|\eta|<2.4$) loses particles. Its constituents are walked in a random order, and particle $s$ is removed with probability $g=Q(E,\epsilon+s)/Q(E,\epsilon)$ until one is kept. Here $\epsilon$ is the $p_T$ already removed and $E=\sum_i s_i$, with
+
+$$Q(E,\epsilon)=\tfrac12\,\mathrm{erfc}\!\left(\frac{\ln\frac{\epsilon E}{(E-\epsilon)\bar\epsilon}}{\sqrt2\,\sigma}\right).$$
+
+The jet is rebuilt from the remaining constituents, taken as massless. Then:
+
+- **Reference** `tRef`: jets with the original $p_T$ in the bin, all particles.
+- **Biased** `tBiased`: jets with the $p_T$ after the removal in the bin, only the remaining particles (`pt_raw` = original $p_T$, plus `eloss` and `nremoved`). Same phase space as the reference.
+- **Diagnostics:** `tEloss` (every jet above the bin's lower edge), and `hConstAll` / `hConstRemoved`. `hPtVacuum` / `hPtQuenched` hold the spectrum before and after the removal.
+
+The jet mass of both samples is the massless-constituent mass, about 20% below the stored `mass`. The subjet branches of the biased jets are left empty, so the subjets are reclustered (`--subjet-source fastjet`). `fillMode` is ignored, and the same seed is used for every bin, so the same particles are removed.
+
+**Parameters** (`UNBIAS_ELOSS_PARAMS`): `eb10_s1` (default, $\bar\epsilon=10$ GeV, $\sigma=1$) and `eb20_s0p5` ($\bar\epsilon=20$ GeV, $\sigma=0.5$). The removed energy is the target $\epsilon$ rounded down to the particle grid, so its mean is below that of $Q$.
+
+```bash
+UNBIAS_TAG=4M_hipt UNBIAS_MAX_ITER=auto ./runEloss.sh ../Output/MCOutput_4M_hipt/
+```

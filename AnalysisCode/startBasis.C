@@ -37,6 +37,8 @@
 #include <string>
 #include <iostream>
 #include <random>
+#include <algorithm>
+#include <cmath>
 #include <memory>
 
 using namespace std;
@@ -90,6 +92,47 @@ inline double lognormalBiasWeight(double pt, double mu, double sigma, double nor
   const double lx = std::log(pt) - mu;
   const double w = norm * std::exp(-lx * lx / (2.0 * sigma * sigma) - std::log(pt) + mu - 0.5 * sigma * sigma);
   return (w > 1.0) ? 1.0 : w;
+}
+
+// ----------------------------------------------------
+// Particle-removal energy loss (biasType = 3, see BIAS.md and eloss_bias.ipynb).
+// ln erfc(x): std::erfc where it does not underflow, else the Numerical Recipes
+// form erfc(x) = t exp(-x^2 + poly(t)), t = 1/(1 + x/2) (relative error < 1.2e-7).
+inline double elossLogErfc(double x) {
+  if (std::isinf(x)) return (x > 0) ? -INFINITY : std::log(2.0);
+  if (x < 25.0) return std::log(std::erfc(x));
+  static const double c[10] = {-1.26551223, 1.00002368, 0.37409196, 0.09678418, -0.18628806,
+                               0.27886807, -1.13520398, 1.48851587, -0.82215223, 0.17087277};
+  const double t = 1.0 / (1.0 + 0.5 * x);
+  double poly = 0.0;
+  for (int i = 9; i >= 0; --i) poly = poly * t + c[i];
+  return std::log(t) - x * x + poly;
+}
+
+// ln Q(E, eps): Q = 1/2 erfc( ln[eps E / ((E - eps) epsBar)] / (sqrt2 sigma) ),
+// the probability that the removed energy is above eps (logit-normal).
+inline double elossLogQ(double E, double eps, double epsBar, double sigma) {
+  if (eps <= 0.0) return 0.0;
+  if (eps >= E) return -INFINITY;
+  const double x = std::log(eps * E / ((E - eps) * epsBar)) / (std::sqrt(2.0) * sigma);
+  return std::log(0.5) + elossLogErfc(x);
+}
+
+// Jet pT, eta, phi, mass from massless constituents idx of (cpt, ceta, cphi).
+struct ElossKin { double pt, eta, phi, mass; };
+inline ElossKin elossKinematics(const std::vector<double>& cpt, const std::vector<double>& ceta,
+                                const std::vector<double>& cphi, const std::vector<int>& idx,
+                                size_t first = 0) {
+  double px = 0, py = 0, pz = 0, en = 0;
+  for (size_t k = first; k < idx.size(); ++k) {
+    const int i = idx[k];
+    px += cpt[i] * std::cos(cphi[i]);
+    py += cpt[i] * std::sin(cphi[i]);
+    pz += cpt[i] * std::sinh(ceta[i]);
+    en += cpt[i] * std::cosh(ceta[i]);
+  }
+  const double pt = std::hypot(px, py);
+  return {pt, std::asinh(pz / pt), std::atan2(py, px), std::sqrt(std::max(en * en - pt * pt - pz * pz, 0.0))};
 }
 
 // ----------------------------------------------------
@@ -179,16 +222,31 @@ void startBasis(const char* inputDir = "/path/to/MCOutput/",  // no sensible def
                 //                 reference size.
                 //   fillMode = 1: fully biased. Reference = all jets; biased =
                 //                 the kept jets (no jet repeated, smaller sample).
+                //   biasType = 3: 0 = particles removed (default); 1 = no
+                //                 removal: the same jets (selected on the pT
+                //                 after the loss) kept whole, with their
+                //                 original pT, as for biasType = 2.
                 //   Ignored for biasType = 2.
                 int fillMode = 0,
                 // biasType = 2 only (quenching, see BIAS.md): every jet loses
                 // eps = omegaC * exp(lnMu + lnSigma * g), g ~ N(0,1), i.e.
                 // eps/omegaC follows the log-normal of Arleo, JHEP 11 (2002) 044,
                 // Eq. (3.7), with lnMu, lnSigma its mu, sigma. omegaC in GeV.
-                double omegaC = 62.5) {
+                double omegaC = 62.5,
+                // biasType = 3 only (particle removal, see BIAS.md): every jet
+                // loses random particles, each removed with probability
+                // g = Q(E, eps + s)/Q(E, eps), until one is kept; Q is the
+                // logit-normal survival function with scale epsBar (GeV) and
+                // width lnSigma. Reference = original pT in the window; biased
+                // = pT of the remaining particles in the window.
+                double epsBar = 10.0) {
 
-  if (biasType < 0 || biasType > 2) {
-    std::cerr << "startBasis: biasType = " << biasType << " is not 0, 1 or 2 (see BIAS.md)" << std::endl;
+  if (biasType < 0 || biasType > 3) {
+    std::cerr << "startBasis: biasType = " << biasType << " is not 0, 1, 2 or 3 (see BIAS.md)" << std::endl;
+    return;
+  }
+  if (biasType == 3 && !(epsBar > 0.0 && lnSigma > 0.0)) {
+    std::cerr << "startBasis: particle removal needs epsBar > 0 and lnSigma > 0" << std::endl;
     return;
   }
   if (biasType != 2 && fillMode != 0 && fillMode != 1) {
@@ -312,7 +370,7 @@ void startBasis(const char* inputDir = "/path/to/MCOutput/",  // no sensible def
   // Quenching (biasType 2): the biased jets have a true pT above the window,
   // so the range goes up to pTHigh + 200 GeV.
   const double ptMin = pTLow - 10.0;
-  const double ptMax = pTHigh + ((biasType == 2) ? 200.0 : 10.0);
+  const double ptMax = pTHigh + ((biasType == 2 || (biasType == 3 && fillMode == 1)) ? 200.0 : 10.0);
   const int nBins = (int)std::lround((ptMax - ptMin) / 0.6);
   TH1D* hPtX  = new TH1D("hPtX", "; #it{p}_{T} (GeV); d#it{N}/d#it{p}_{T}", nBins, ptMin, ptMax);
   TH1D* hPtY = new TH1D("hPtY","; #it{p}_{T} (GeV); d#it{N}/d#it{p}_{T}", nBins, ptMin, ptMax);
@@ -353,8 +411,14 @@ void startBasis(const char* inputDir = "/path/to/MCOutput/",  // no sensible def
   // subjet_names).  Fixed size => &out_subjet_pt[r] stays valid for the whole
   // run, so the branch addresses below never dangle.
   std::vector<std::vector<double>> out_subjet_pt(nSubR);
+  float out_eloss = 0.0f;   // biasType 3: scalar pT removed
+  int out_nremoved = 0;     // biasType 3: number of particles removed
 
   auto setup_tree = [&](TTree *t) {
+    if (biasType == 3) {
+      t->Branch("eloss", &out_eloss, "eloss/F");
+      t->Branch("nremoved", &out_nremoved, "nremoved/I");
+    }
     t->Branch("pt", &out_pt, "pt/F");
     t->Branch("pt_raw", &out_pt_raw, "pt_raw/F");
     t->Branch("pt_shifted", &out_pt_shifted, "pt_shifted/F");
@@ -409,6 +473,34 @@ void startBasis(const char* inputDir = "/path/to/MCOutput/",  // no sensible def
   std::mt19937 rng(rngSeed);
   std::uniform_real_distribution<double> uni01(0.0, 1.0);
   std::normal_distribution<double> gaus01(0.0, 1.0);
+
+  // biasType 3 diagnostics, for every jet with pT > pTLow (see eloss_bias.ipynb):
+  // tEloss per jet, and the pT of all / removed constituents.
+  // V = Q(eps) - u [Q(eps) - Q(eps + s_stop)] must be uniform; u comes from its
+  // own generator, so the removal itself does not depend on pTLow.
+  TTree* tEloss = nullptr;
+  TH1D* hConstAll = nullptr;
+  TH1D* hConstRemoved = nullptr;
+  float d_E = 0, d_eps = 0, d_sstop = 0, d_ptold = 0, d_ptnew = 0, d_w = 0, d_V = 0;
+  int d_nrem = 0, d_nconst = 0;
+  std::mt19937 rngDiag(rngSeed + 1);
+  if (biasType == 3) {
+    tEloss = new TTree("tEloss", "particle removal, every jet with pT > pTLow");
+    tEloss->Branch("E", &d_E, "E/F");                 // scalar sum of the constituent pT
+    tEloss->Branch("eps", &d_eps, "eps/F");           // pT removed
+    tEloss->Branch("nremoved", &d_nrem, "nremoved/I");
+    tEloss->Branch("nconst", &d_nconst, "nconst/I");
+    tEloss->Branch("s_stop", &d_sstop, "s_stop/F");   // pT of the kept particle that stopped the loop
+    tEloss->Branch("pt_old", &d_ptold, "pt_old/F");
+    tEloss->Branch("pt_new", &d_ptnew, "pt_new/F");
+    tEloss->Branch("weight", &d_w, "weight/F");
+    tEloss->Branch("V", &d_V, "V/F");
+    std::vector<double> e(51);
+    for (int i = 0; i <= 50; ++i) e[i] = std::pow(10.0, -2.0 + 5.0 * i / 50.0);   // 0.01 - 1000 GeV
+    hConstAll = new TH1D("hConstAll", "; constituent #it{p}_{T} (GeV); constituents", 50, e.data());
+    hConstRemoved = new TH1D("hConstRemoved", "; constituent #it{p}_{T} (GeV); removed constituents", 50, e.data());
+    std::cout << "Particle removal: epsBar=" << epsBar << " GeV, sigma=" << lnSigma << std::endl;
+  }
   if (biasType == 2) {
     const double meanEps = omegaC * std::exp(lnMu + 0.5 * lnSigma * lnSigma);
     std::cout << "Quenching: eps/omegaC log-normal, mu=" << lnMu << " sigma=" << lnSigma
@@ -472,6 +564,90 @@ void startBasis(const char* inputDir = "/path/to/MCOutput/",  // no sensible def
           tPP->Fill();
         }
         if (inBiased) tBiased->Fill();
+        continue;
+      }
+
+      // ---- Particle removal (biasType 3) ----
+      // Walk through the constituents in a random order (= picking a random
+      // remaining particle each time); particle s is removed with probability
+      // g = Q(E, eps + s)/Q(E, eps), eps = pT removed so far, E = sum of the
+      // constituent pT; the first particle kept ends the loop (g = 0 for the
+      // last one, so at least one stays). The jet is then rebuilt from the
+      // remaining (massless) constituents.
+      if (biasType == 3) {
+        const std::vector<double>& cp = (*const_pt)[j];
+        const std::vector<double>& ce = (*const_eta)[j];
+        const std::vector<double>& cf = (*const_phi)[j];
+        const size_t n = cp.size();
+        if (n == 0) continue;
+        std::vector<int> order(n);
+        for (size_t k = 0; k < n; ++k) order[k] = (int)k;
+        std::shuffle(order.begin(), order.end(), rng);
+        double E = 0.0;
+        for (double s : cp) E += s;
+        double eps = 0.0;
+        size_t nrem = 0;
+        for (; nrem < n; ++nrem) {
+          const double after = (nrem == n - 1) ? E : eps + cp[order[nrem]];
+          const double lg = elossLogQ(E, after, epsBar, lnSigma) - elossLogQ(E, eps, epsBar, lnSigma);
+          if (!(std::log(uni01(rng)) < lg)) break;   // kept: stop
+          eps = after;
+        }
+        const ElossKin k0 = elossKinematics(cp, ce, cf, order);         // all particles
+        const ElossKin k1 = elossKinematics(cp, ce, cf, order, nrem);   // remaining ones
+        hPtVacuum->Fill(ptRaw, *weight);
+        hPtQuenched->Fill(k1.pt, *weight);
+
+        if (ptRaw > pTLow) {
+          d_E = E; d_eps = eps; d_nrem = (int)nrem; d_nconst = (int)n;
+          d_sstop = cp[order[nrem]]; d_ptold = ptRaw; d_ptnew = k1.pt; d_w = *weight;
+          const double q0 = std::exp(elossLogQ(E, eps, epsBar, lnSigma));
+          const double q1 = std::exp(elossLogQ(E, eps + d_sstop, epsBar, lnSigma));
+          d_V = q0 - uni01(rngDiag) * (q0 - q1);
+          tEloss->Fill();
+          for (size_t k = 0; k < n; ++k) {
+            hConstAll->Fill(cp[order[k]]);
+            if (k < nrem) hConstRemoved->Fill(cp[order[k]]);
+          }
+        }
+
+        out_weight = *weight;
+        out_source = 0;
+        // reference: original jet, all particles (mass from massless constituents, as for the biased jets)
+        if ((pTLow < ptRaw) && (ptRaw < pTHigh)) {
+          out_pt = ptRaw; out_pt_raw = ptRaw; out_pt_shifted = ptRaw;
+          out_eta = eta[j]; out_phi = phi[j]; out_mass = k0.mass;
+          out_eloss = 0.0f; out_nremoved = 0;
+          out_const_pt = cp; out_const_eta = ce; out_const_phi = cf;
+          hPtX->Fill(ptRaw, *weight);
+          tX->Fill();
+          tRef->Fill();
+          tPP->Fill();
+        }
+        // fillMode 1 (no removal, for comparison): the same jets as below, selected on
+        // the pT after the loss, but kept whole, with their original pT and particles
+        if (fillMode == 1 && (pTLow < k1.pt) && (k1.pt < pTHigh)) {
+          out_pt = ptRaw; out_pt_raw = ptRaw; out_pt_shifted = k1.pt;
+          out_eta = eta[j]; out_phi = phi[j]; out_mass = k0.mass;
+          out_eloss = eps; out_nremoved = (int)nrem;
+          out_const_pt = cp; out_const_eta = ce; out_const_phi = cf;
+          tBiased->Fill();
+        }
+        // biased: the remaining particles, pT after the loss in the window
+        if (fillMode == 0 && (pTLow < k1.pt) && (k1.pt < pTHigh)) {
+          out_pt = k1.pt; out_pt_raw = ptRaw; out_pt_shifted = k1.pt;
+          out_eta = k1.eta; out_phi = k1.phi; out_mass = k1.mass;
+          out_eloss = eps; out_nremoved = (int)nrem;
+          out_const_pt.clear(); out_const_eta.clear(); out_const_phi.clear();
+          for (size_t k = nrem; k < n; ++k) {
+            out_const_pt.push_back(cp[order[k]]);
+            out_const_eta.push_back(ce[order[k]]);
+            out_const_phi.push_back(cf[order[k]]);
+          }
+          // the forwarded subjets are those of the full jet: not valid any more
+          for (size_t r = 0; r < nSubR; ++r) out_subjet_pt[r].clear();
+          tBiased->Fill();
+        }
         continue;
       }
 
@@ -605,7 +781,8 @@ void startBasis(const char* inputDir = "/path/to/MCOutput/",  // no sensible def
 
   TLegend* leg = new TLegend(0.50, 0.78, 0.88, 0.88);
   leg->AddEntry(hRef, "Unbiased (X #cup Y)", "l");
-  leg->AddEntry(hBiased, (biasType == 2) ? "Quenched p_{T} in window"
+  leg->AddEntry(hBiased, (biasType == 3) ? ((fillMode == 1) ? "p_{T} after loss in window, no removal" : "p_{T} after particle removal in window")
+                         : (biasType == 2) ? "Quenched p_{T} in window"
                          : (fillMode == 1) ? "Fully biased" : "Partly biased (X down + Y')", "l");
   leg->SetBorderSize(0);
   leg->Draw();
@@ -618,6 +795,7 @@ void startBasis(const char* inputDir = "/path/to/MCOutput/",  // no sensible def
   plotSuffix.ReplaceAll("startBasis", "");
   if (biasType == 1 && !plotSuffix.Contains("lognormal")) plotSuffix += "_lognormal";
   if (biasType == 2 && !plotSuffix.Contains("quench")) plotSuffix += "_quench";
+  if (biasType == 3 && !plotSuffix.Contains("eloss")) plotSuffix += "_eloss";
   // Empty plotDir: no ROOT plot (UNBIAS_PLOTTER=matplotlib, see unbiasRootPlotDir()).
   if (plotDir && plotDir[0]) {
     gSystem->mkdir(plotDir, kTRUE);
@@ -628,9 +806,14 @@ void startBasis(const char* inputDir = "/path/to/MCOutput/",  // no sensible def
   hPtX->Write();
   hPtY->Write();
   hpTpp->Write();
-  if (biasType == 2) {
+  if (biasType >= 2) {   // 3: before / after the particle removal
     hPtVacuum->Write();
     hPtQuenched->Write();
+  }
+  if (biasType == 3) {
+    tEloss->Write();
+    hConstAll->Write();
+    hConstRemoved->Write();
   }
   c->Write();
   tX->Write();

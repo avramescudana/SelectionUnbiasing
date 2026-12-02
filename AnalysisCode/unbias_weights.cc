@@ -41,17 +41,17 @@
 //   default to the shared bin-center value read from --config.
 //
 // Per-bin subjet radii + EEC term grid (also in the shared config file):
-//   The same unbiasing_config.env additionally carries "Unbiasing.SubjetRadii"
-//   (a comma list, e.g. "0.10,0.20") and "Unbiasing.EECTermsFile" (a path to
-//   a small per-bin CSV file holding the full EEC (A,B,m,E) term grid for
-//   this bin). Both are read back strictly via basis_functions.h's
-//   read_subjet_radii() / read_eec_terms_from_config() -- missing either
-//   one aborts the run. This is what lets the subjet radii and the full EEC
-//   term grid (not just their normalizations) vary per pT bin instead of
-//   being fixed once in basis_functions.h. --subjet-radii / --subjet-R /
-//   --subjet-powers on the command line still override the config-file
-//   radii exactly as before; there is no CLI override for the EEC term
-//   grid -- edit that bin's CSV file instead.
+//   The same unbiasing_config.env additionally carries "Unbiasing.SubjetTermsFile"
+//   (a path to a small per-bin CSV file, header "R,n": one subjet radius and
+//   pT power per row) and "Unbiasing.EECTermsFile" (a path to a small per-bin
+//   CSV file holding the full EEC (A,B,m,E) term grid for this bin). Both are
+//   read back strictly via basis_functions.h's read_subjet_terms_csv() /
+//   read_eec_terms_from_config(). An older config without SubjetTermsFile
+//   falls back to its "Unbiasing.SubjetRadii" comma list, each radius paired
+//   with --subjet-powers. --subjet-terms <csv> replaces the config's subjet
+//   terms; --subjet-radii / --subjet-R / --subjet-powers rebuild them as
+//   radii x powers. There is no CLI override for the EEC term grid -- edit
+//   that bin's CSV file instead.
 //
 // pT-dependent EEC angular cutoffs:
 //   The two EEC angular cutoffs are given as REFERENCE values and scaled
@@ -116,8 +116,9 @@
 //   --basis-eec   {off,on}            enable the EEC family
 //   --eec-norm    <val>               z normalisation (default: bin center from --config)
 //   --subjet-norm <val>               subjet-pT normalisation (default: bin center from --config)
-//   --subjet-radii  "0.1,0.05"        subjet radii for the moment family (default: --config's Unbiasing.SubjetRadii)
-//   --subjet-powers "3,4,...,10"      powers n for the moment family
+//   --subjet-terms  <csv>             subjet (R,n) terms, header "R,n" (default: --config's Unbiasing.SubjetTermsFile)
+//   --subjet-radii  "0.1,0.05"        subjet radii for the moment family, each with --subjet-powers
+//   --subjet-powers "1,2,...,12"      powers n for the moment family (default 1..12)
 //   --subjet-R    <R>                 single-radius shortcut (default 0.1)
 //   --subjet-source {auto,precomputed,recluster,fastjet}   how to obtain subjets (default: fastjet)
 //   --dR-min      <val>               EEC small-angle screen, REFERENCE value
@@ -139,8 +140,8 @@
 // The default basis has no per-run override flags for the EEC term grid --
 // it always comes from this bin's --config Unbiasing.EECTermsFile CSV. The
 // default subjet-moment basis (absent any --subjet-* flag) is this bin's
-// --config Unbiasing.SubjetRadii, each paired with powers n = 3..10 (or
-// --subjet-powers).
+// --config Unbiasing.SubjetTermsFile CSV (or, for an older config, its
+// Unbiasing.SubjetRadii, each paired with --subjet-powers, default n = 1..12).
 // =====================================================================
 
 #include <TFile.h>
@@ -606,10 +607,30 @@ int main(int argc, char *argv[]) {
     std::cout << "EEC angular-cutoff scale = " << kAngularCutRefPt << " / "
               << bin_center << " = " << angular_cut_scale << std::endl;
 
-    const std::vector<double> config_subjet_radii = read_subjet_radii(config_file);
-    std::cout << "Config subjet radii:";
-    for (double R : config_subjet_radii) std::cout << " " << R;
-    std::cout << "  (not scaled)" << std::endl;
+    // Subjet terms (R, n): from --subjet-terms <csv> if given, else from this
+    // bin's config-file CSV (Unbiasing.SubjetTermsFile). An older config with
+    // only Unbiasing.SubjetRadii gives the radii, each paired with
+    // --subjet-powers (below). Subjet radii are not scaled.
+    const std::string subjet_terms_file = has_arg(argc, argv, "--subjet-terms")
+        ? get_arg(argc, argv, "--subjet-terms")
+        : subjet_terms_file_from_config(config_file);
+    std::vector<SubjetMomentSpec> config_subjet_moments;
+    std::vector<double> config_subjet_radii;
+    if (!subjet_terms_file.empty()) {
+        config_subjet_moments = read_subjet_terms_csv(subjet_terms_file);
+        for (const SubjetMomentSpec &sm : config_subjet_moments) config_subjet_radii.push_back(sm.R);
+        std::cout << "Subjet terms from '" << subjet_terms_file << "':" << std::endl;
+        for (const SubjetMomentSpec &sm : config_subjet_moments) {
+            std::cout << "  R=" << sm.R << "  n =";
+            for (double n : sm.powers) std::cout << " " << n;
+            std::cout << std::endl;
+        }
+    } else {
+        config_subjet_radii = read_subjet_radii(config_file);
+        std::cout << "Config has no Unbiasing.SubjetTermsFile; subjet radii from Unbiasing.SubjetRadii:";
+        for (double R : config_subjet_radii) std::cout << " " << R;
+        std::cout << "  (each with --subjet-powers)" << std::endl;
+    }
 
     // EEC term grid: read the reference E values from the CSV, then scale
     // each term's upper cut E for this bin.
@@ -709,23 +730,30 @@ int main(int argc, char *argv[]) {
     // No CLI override -- edit that bin's CSV file instead.
     cfg.eec_terms = config_eec_terms;
 
-    // Subjet-moment family: default to this bin's config-file radii
-    // (Unbiasing.SubjetRadii), each paired with the same power list
+    // Subjet-moment family: this bin's subjet terms CSV (see above), or, for an
+    // older config, its radii each paired with the same power list
     // (--subjet-powers, or its own default if not given).
     const std::vector<double> default_powers = subjet_powers_s.empty()
         ? std::vector<double>{ 3, 4, 5, 6, 7, 8, 9, 10 }
         : parse_doubles(subjet_powers_s);
+    const bool subjet_cli = has_arg(argc, argv, "--subjet-radii") ||
+                            has_arg(argc, argv, "--subjet-powers") ||
+                            has_arg(argc, argv, "--subjet-R");
+    if (subjet_cli && has_arg(argc, argv, "--subjet-terms"))
+        die("--subjet-terms cannot be combined with --subjet-radii / --subjet-powers / --subjet-R");
     cfg.subjet_moments.clear();
-    for (const double R : config_subjet_radii)
-        cfg.subjet_moments.push_back({ R, default_powers });
+    if (!config_subjet_moments.empty()) {
+        cfg.subjet_moments = config_subjet_moments;
+    } else {
+        for (const double R : config_subjet_radii)
+            cfg.subjet_moments.push_back({ R, default_powers });
+    }
 
     // >>> CLI override of the subjet-moment family (radii × powers) <<<
     // Only rebuild the subjet-moment list from the command line when the user
     // actually passes one of the subjet flags.  If none are given, the
-    // config-file radii above (paired with default_powers) are authoritative.
-    if (has_arg(argc, argv, "--subjet-radii") ||
-        has_arg(argc, argv, "--subjet-powers") ||
-        has_arg(argc, argv, "--subjet-R")) {
+    // config-file terms above are authoritative.
+    if (subjet_cli) {
         std::vector<double> radii = subjet_radii_s.empty()
             ? std::vector<double>{ subjet_R }
             : parse_doubles(subjet_radii_s);

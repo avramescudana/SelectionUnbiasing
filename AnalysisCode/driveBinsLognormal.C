@@ -12,7 +12,7 @@
 // Produces, per bin (in ../Output/files/, plots in ../Output/plots/):
 //   startBasis_<bin>_lognormal_<set>_<TAG>.root       -- biased/reference trees
 //   unbiasing_config_<bin>_lognormal_<set>_<TAG>.env  -- BinCenter/PtLow/PtHigh/
-//                                                        SubjetRadii/EECTermsFile
+//                                                        SubjetTermsFile/EECTermsFile
 //
 // Named log-normal parameter sets, chosen with UNBIAS_LN_PARAMS (default params1).
 // The peak of the keep probability is at exp(mu - sigma^2), set per pT bin:
@@ -37,8 +37,8 @@ void driveBinsLognormal(const char* inputDirArg = "") {
   const double p = 8.0, d = 0.1;       // power-law parameters, ignored when biasType = 1
   const unsigned rngSeed = 12345;
   const double binCenter = -1.0;       // midpoint of the pT window
-  const char* subjetRadii = "0.10,0.20";
-  const char* eecTermsFile = "eec_terms_example.csv";
+  const char* subjetTermsFile = "subjet_basis.csv";   // subjet (R, n) terms, see BASIS.md
+  const char* eecTermsFile = "eec_basis.csv";         // EEC (A, B, m, E) terms, see BASIS.md
   const int biasType = 1;              // log-normal
   // Named parameter set (see the top of this file), from $UNBIAS_LN_PARAMS:
   //   name, mu for bin 1 (100-140), mu for bin 2 (140-180), sigma, norm
@@ -98,7 +98,7 @@ void driveBinsLognormal(const char* inputDirArg = "") {
   startBasis(inputDir, filesDir + "/startBasis_100_140_lognormal" + tag + ".root",
              100, 140, p, d, rngSeed, binCenter,
              filesDir + "/unbiasing_config_100_140_lognormal" + tag + ".env",
-             subjetRadii, eecTermsFile, unbiasRootPlotDir(plotsDir),
+             subjetTermsFile, eecTermsFile, unbiasRootPlotDir(plotsDir),
              biasType, lnMu_1, lnSigma_1, lnNorm, fillMode);
   unbiasMplStartBasisPlot(filesDir + "/startBasis_100_140_lognormal" + tag + ".root", plotsDir);
 
@@ -106,7 +106,7 @@ void driveBinsLognormal(const char* inputDirArg = "") {
   startBasis(inputDir, filesDir + "/startBasis_140_180_lognormal" + tag + ".root",
              140, 180, p, d, rngSeed, binCenter,
              filesDir + "/unbiasing_config_140_180_lognormal" + tag + ".env",
-             subjetRadii, eecTermsFile, unbiasRootPlotDir(plotsDir),
+             subjetTermsFile, eecTermsFile, unbiasRootPlotDir(plotsDir),
              biasType, lnMu_2, lnSigma_2, lnNorm, fillMode);
   unbiasMplStartBasisPlot(filesDir + "/startBasis_140_180_lognormal" + tag + ".root", plotsDir);
 }

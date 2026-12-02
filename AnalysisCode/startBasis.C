@@ -186,13 +186,17 @@ void startBasis(const char* inputDir = "/path/to/MCOutput/",  // no sensible def
                 // positive value to set it explicitly instead.
                 double binCenter = -1.0,
                 const char* configFile = "unbiasing_config.env",
-                // Per-bin basis configuration -- lets the subjet clustering
-                // radii and the full EEC (A,B,m,E) term grid vary per pT bin
-                // instead of being fixed once in basis_functions.h. Both are
-                // written into configFile and read back strictly (no
-                // hard-coded fallback) by unbias_weights.cc via
-                // read_subjet_radii() / read_eec_terms_from_config().
-                const char* subjetRadii = "0.10,0.20",
+                // Per-bin basis configuration -- lets the subjet (R, n) terms
+                // and the full EEC (A,B,m,E) term grid vary per pT bin
+                // instead of being fixed once in basis_functions.h. Both
+                // paths are written into configFile and read back strictly
+                // (no hard-coded fallback) by unbias_weights.cc via
+                // read_subjet_terms_csv() / read_eec_terms_from_config().
+                // Path to a small per-bin CSV file (header "R,n", one subjet
+                // radius and pT power per row) holding this bin's subjet
+                // terms, e.g. subjet_basis.csv. Leave empty to auto-generate
+                // one next to configFile from default_subjet_moments().
+                const char* subjetTermsFile = "",
                 // Path to a small per-bin CSV file (header "A,B,m,E", one
                 // term per row) holding this bin's full EEC term grid. Leave
                 // empty to auto-generate one next to configFile from the
@@ -273,21 +277,30 @@ void startBasis(const char* inputDir = "/path/to/MCOutput/",  // no sensible def
   const double binCenterUsed = (binCenter > 0.0) ? binCenter : 0.5 * (pTLow + pTHigh);
 
   // -----------------------------
-  // Per-bin subjet radii + EEC term grid
+  // Per-bin subjet terms + EEC term grid
   // -----------------------------
-  // subjetRadii is written to the config file as-is (a comma list, e.g.
-  // "0.10,0.20"). eecTermsFile is a path to this bin's EEC terms CSV; if
-  // left empty, a default grid (the compiled default_eec_terms() list) is
-  // written to a file next to configFile, so a new bin starts from a sane
-  // grid that can then be hand-edited. Both are read back strictly by
-  // unbias_weights.cc -- there is no hard-coded fallback downstream.
-  std::string eecTermsFilePath = eecTermsFile;
-  if (eecTermsFilePath.empty()) {
-    std::string base = configFile;
+  // subjetTermsFile / eecTermsFile are paths to this bin's subjet (R, n) and
+  // EEC (A, B, m, E) CSV files; if one is left empty, its compiled default
+  // (default_subjet_moments() / default_eec_terms()) is written to a file
+  // next to configFile, so a new bin starts from a sane basis that can then
+  // be hand-edited. Both are read back strictly by unbias_weights.cc --
+  // there is no hard-coded fallback downstream.
+  std::string base = configFile;
+  {
     const std::string suffix = ".env";
     if (base.size() > suffix.size() &&
         base.compare(base.size() - suffix.size(), suffix.size(), suffix) == 0)
       base = base.substr(0, base.size() - suffix.size());
+  }
+  std::string subjetTermsFilePath = subjetTermsFile;
+  if (subjetTermsFilePath.empty()) {
+    subjetTermsFilePath = base + "_subjet_terms.csv";
+    write_subjet_terms_csv(subjetTermsFilePath, default_subjet_moments());
+    std::cout << "No subjetTermsFile given; wrote default subjet terms to '"
+              << subjetTermsFilePath << "'" << std::endl;
+  }
+  std::string eecTermsFilePath = eecTermsFile;
+  if (eecTermsFilePath.empty()) {
     eecTermsFilePath = base + "_eec_terms.csv";
     write_eec_terms_csv(eecTermsFilePath, default_eec_terms());
     std::cout << "No eecTermsFile given; wrote default EEC term grid to '"
@@ -299,13 +312,13 @@ void startBasis(const char* inputDir = "/path/to/MCOutput/",  // no sensible def
     config.SetValue("Unbiasing.BinCenter", binCenterUsed);
     config.SetValue("Unbiasing.PtLow", pTLow);
     config.SetValue("Unbiasing.PtHigh", pTHigh);
-    config.SetValue("Unbiasing.SubjetRadii", subjetRadii);
+    config.SetValue("Unbiasing.SubjetTermsFile", subjetTermsFilePath.c_str());
     config.SetValue("Unbiasing.EECTermsFile", eecTermsFilePath.c_str());
     config.SaveLevel(kEnvLocal);
     std::cout << "Wrote shared analysis config to '" << configFile << "'"
               << "  (BinCenter=" << binCenterUsed
               << ", PtLow=" << pTLow << ", PtHigh=" << pTHigh
-              << ", SubjetRadii=" << subjetRadii
+              << ", SubjetTermsFile=" << subjetTermsFilePath
               << ", EECTermsFile=" << eecTermsFilePath << ")" << std::endl;
   }
 

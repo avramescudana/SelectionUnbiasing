@@ -32,8 +32,8 @@ void driveBinsQuench(const char* inputDirArg = "") {
   const double p = 8.0, d = 0.1;       // power-law parameters, ignored
   const unsigned rngSeed = 12345;
   const double binCenter = -1.0;       // midpoint of the pT window
-  const char* subjetRadii = "0.10,0.20";
-  const char* eecTermsFile = "eec_terms_example.csv";
+  const char* subjetTermsFile = "subjet_basis.csv";   // subjet (R, n) terms, see BASIS.md
+  const char* eecTermsFile = "eec_basis.csv";         // EEC (A, B, m, E) terms, see BASIS.md
   const int biasType = 2;              // quenching
 
   struct QParams { const char* name; double mu, sigma; };
@@ -74,7 +74,7 @@ void driveBinsQuench(const char* inputDirArg = "") {
     const TString out = filesDir + "/startBasis_" + bin + tag + ".root";
     startBasis(inputDir, out, w[0], w[1], p, d, rngSeed, binCenter,
                filesDir + "/unbiasing_config_" + bin + tag + ".env",
-               subjetRadii, eecTermsFile, unbiasRootPlotDir(plotsDir),
+               subjetTermsFile, eecTermsFile, unbiasRootPlotDir(plotsDir),
                biasType, qs->mu, qs->sigma, 1.0, 0, omegaC);
     unbiasMplStartBasisPlot(out, plotsDir);
   }

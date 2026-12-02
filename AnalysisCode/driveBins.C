@@ -1,18 +1,16 @@
 // driveBins.C
 // Run startBasis.C once per pT bin, each writing its own output ROOT file,
-// shared TEnv config file, and EEC terms CSV -- so the subjet radii and the
+// shared TEnv config file -- so the subjet terms and the
 // EEC term grid can be set/edited independently per bin (see
 // basis_functions.h / startBasis.C).
 //
-// For now both bins below use the same subjet radii ("0.10,0.20") and point
-// eecTermsFile at the same shared "eec_terms_example.csv" -- a hand-written
-// CSV (checked in alongside this macro) that reproduces the old compiled
-// default_eec_terms() grid exactly. Unlike leaving eecTermsFile empty (which
-// would make startBasis.C auto-generate a fresh, separate default file per
-// bin), both bins here read the SAME file, so hand-editing
-// eec_terms_example.csv later changes both bins' term grids at once. Point
-// a bin at its own copy instead (and edit that copy) once you want the two
-// bins to diverge.
+// For now both bins below point subjetTermsFile and eecTermsFile at the same
+// shared "subjet_basis.csv" (R, n) and "eec_basis.csv" (A, B, m, E) files,
+// checked in alongside this macro (see BASIS.md). Unlike leaving them empty
+// (which would make startBasis.C auto-generate a fresh, separate default
+// file per bin), both bins here read the SAME files, so hand-editing them
+// later changes both bins' basis at once. Point a bin at its own copy
+// instead (and edit that copy) once you want the two bins to diverge.
 //
 // pT-DEPENDENT EEC ANGULAR CUTOFFS: the E column of the EEC terms CSV (and
 // unbias_weights.cc's --dR-min) are REFERENCE cutoffs at pT = 100 GeV.
@@ -36,10 +34,11 @@
 // Produces, per bin (in ../Output/files/, plots in ../Output/plots/):
 //   startBasis_<bin>.root                    -- biased/reference trees
 //   unbiasing_config_<bin>.env                -- BinCenter/PtLow/PtHigh/
-//                                                 SubjetRadii/EECTermsFile
+//                                                 SubjetTermsFile/EECTermsFile
 //
 // Reads (shared by both bins):
-//   eec_terms_example.csv                     -- the EEC (A,B,m,E) term grid
+//   subjet_basis.csv                          -- the subjet (R,n) terms
+//   eec_basis.csv                             -- the EEC (A,B,m,E) term grid
 //                                                (E = reference cut at 100 GeV)
 
 // Pull in startBasis.C's definition directly (rather than loading it at
@@ -67,8 +66,8 @@ void driveBins(const char* inputDirArg = "") {
   const double d = 0.1;
   const unsigned rngSeed = 12345;
   const double binCenter = -1.0;              // derive from the pT window (midpoint); also sets the EEC angular-cutoff scale 100/BinCenter
-  const char* subjetRadii = "0.10,0.20";              // same subjet radii for both bins, for now
-  const char* eecTermsFile = "eec_terms_example.csv"; // shared EEC term grid for both bins, for now
+  const char* subjetTermsFile = "subjet_basis.csv";   // subjet (R, n) terms, see BASIS.md
+  const char* eecTermsFile = "eec_basis.csv";         // EEC (A, B, m, E) terms, see BASIS.md
   // How the reference and biased samples are built (startBasis fillMode, see BIAS.md), from $UNBIAS_FILL:
   // 0 = partly biased (default): X = Y, biased = kept X + Y'; 1 = fully biased: biased = the kept jets only.
   const char* envFill = gSystem->Getenv("UNBIAS_FILL");
@@ -101,7 +100,7 @@ void driveBins(const char* inputDirArg = "") {
              p, d, rngSeed,
              binCenter,
              filesDir + "/unbiasing_config_100_140" + tag + ".env",
-             subjetRadii,
+             subjetTermsFile,
              eecTermsFile,
              unbiasRootPlotDir(plotsDir),
              biasType, lnMu, lnSigma, lnNorm, fillMode);
@@ -114,7 +113,7 @@ void driveBins(const char* inputDirArg = "") {
              p, d, rngSeed,
              binCenter,
              filesDir + "/unbiasing_config_140_180" + tag + ".env",
-             subjetRadii,
+             subjetTermsFile,
              eecTermsFile,
              unbiasRootPlotDir(plotsDir),
              biasType, lnMu, lnSigma, lnNorm, fillMode);

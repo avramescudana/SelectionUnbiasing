@@ -5,9 +5,11 @@ Output/
 *.env
 *.env.bak
 # CSV files (e.g. per-bin EEC terms written by startBasis.C), except the
-# hand-written example grid, which must stay tracked
+# hand-written basis files, which must stay tracked
 *.csv
 !AnalysisCode/eec_terms_example.csv
+!AnalysisCode/eec_basis.csv
+!AnalysisCode/subjet_basis.csv
 # plots written by startBasis.C / plot_unbias_weights
 jetPtShift_TChainReader_*.pdf
 plot_*.pdf

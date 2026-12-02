@@ -43,11 +43,15 @@
 // PER-BIN SUBJET RADII + EEC TERM GRID
 // -------------------------------------
 // The same shared config file also carries two more per-bin values, so the
-// subjet clustering radii and the full EEC (A,B,m,E) term grid can vary
+// subjet (R, n) terms and the full EEC (A,B,m,E) term grid can vary
 // per pT bin instead of being fixed once for the whole sample:
 //
-//   * "Unbiasing.SubjetRadii" -- a comma list of subjet radii for this bin
-//     (e.g. "0.10,0.20"), read back via read_subjet_radii().
+//   * "Unbiasing.SubjetTermsFile" -- a path to a small per-bin CSV file
+//     (header "R,n", one subjet radius and pT power per row), read back via
+//     read_subjet_terms_csv(); write_subjet_terms_csv() bootstraps it from
+//     default_subjet_moments(). Older configs carry "Unbiasing.SubjetRadii"
+//     instead (a comma list of radii, read via read_subjet_radii(), paired
+//     with the --subjet-powers of unbias_weights.cc).
 //   * "Unbiasing.EECTermsFile" -- a path to a small per-bin CSV file
 //     (header "A,B,m,E", one term per row) holding this bin's full EEC
 //     term grid, read back via read_eec_terms_from_config() /
@@ -431,20 +435,20 @@ inline void write_eec_terms_csv(const std::string& path,
         out << t.A << "," << t.B << "," << t.m << "," << t.E << "\n";
 }
 
-// Read a bin's EEC term grid from a CSV file written by write_eec_terms_csv
-// (or hand-edited in the same format: one "A,B,m,E" row per term). Tolerates
-// an optional header row (skipped if its first field isn't numeric), blank
-// lines, and '#'-prefixed comment lines. Strict on malformed data: aborts
-// with the offending line number and content rather than silently skipping
-// or guessing.
-inline std::vector<EECTermSpec> read_eec_terms_csv(const std::string& path) {
+// Read the data rows of a small basis CSV file (EEC terms or subjet terms).
+// Tolerates an optional header row (skipped if its first field isn't
+// numeric), blank lines, and '#'-prefixed comment lines. Strict on malformed
+// data: every row must have exactly `nfields` fields (named `columns` in the
+// error), and the file must have at least one row; otherwise it aborts with
+// the offending line number and content rather than skipping or guessing.
+inline std::vector<std::vector<std::string>> read_basis_csv_rows(
+        const std::string& path, size_t nfields, const char* columns, const char* what) {
     std::ifstream in(path);
     if (!in) {
-        std::fprintf(stderr, "ERROR: could not open EEC terms file '%s'.\n",
-                     path.c_str());
+        std::fprintf(stderr, "ERROR: could not open %s file '%s'.\n", what, path.c_str());
         std::exit(1);
     }
-    std::vector<EECTermSpec> terms;
+    std::vector<std::vector<std::string>> rows;
     std::string line;
     int lineno = 0;
     bool first_data_line = true;
@@ -454,7 +458,7 @@ inline std::vector<EECTermSpec> read_eec_terms_csv(const std::string& path) {
         if (a == std::string::npos) continue;   // blank line
         if (line[a] == '#') continue;            // comment line
 
-        const std::vector<std::string> fields = split_csv_line(line);
+        std::vector<std::string> fields = split_csv_line(line);
 
         if (first_data_line) {
             first_data_line = false;
@@ -468,24 +472,34 @@ inline std::vector<EECTermSpec> read_eec_terms_csv(const std::string& path) {
             }
         }
 
-        if (fields.size() != 4) {
+        if (fields.size() != nfields) {
             std::fprintf(stderr,
-                "ERROR: %s:%d: expected 4 fields (A,B,m,E), got %zu: '%s'\n",
-                path.c_str(), lineno, fields.size(), line.c_str());
+                "ERROR: %s:%d: expected %zu fields (%s), got %zu: '%s'\n",
+                path.c_str(), lineno, nfields, columns, fields.size(), line.c_str());
             std::exit(1);
         }
+        rows.push_back(std::move(fields));
+    }
+    if (rows.empty()) {
+        std::fprintf(stderr, "ERROR: %s file '%s' has no data rows.\n", what, path.c_str());
+        std::exit(1);
+    }
+    return rows;
+}
+
+// Read a bin's EEC term grid from a CSV file written by write_eec_terms_csv
+// (or hand-edited in the same format: one "A,B,m,E" row per term), with the
+// tolerances and strictness of read_basis_csv_rows().
+inline std::vector<EECTermSpec> read_eec_terms_csv(const std::string& path) {
+    std::vector<EECTermSpec> terms;
+    for (const std::vector<std::string>& f : read_basis_csv_rows(path, 4, "A,B,m,E", "EEC terms")) {
         EECTermSpec t;
-        t.A = std::stod(fields[0]);
-        t.B = std::stod(fields[1]);
-        t.m = std::stoi(fields[2]);
-        t.E = std::stod(fields[3]);
+        t.A = std::stod(f[0]);
+        t.B = std::stod(f[1]);
+        t.m = std::stoi(f[2]);
+        t.E = std::stod(f[3]);
         t.label = "";
         terms.push_back(t);
-    }
-    if (terms.empty()) {
-        std::fprintf(stderr, "ERROR: EEC terms file '%s' has no data rows.\n",
-                     path.c_str());
-        std::exit(1);
     }
     return terms;
 }
@@ -511,6 +525,65 @@ inline std::vector<EECTermSpec> read_eec_terms_from_config(const std::string& co
     return read_eec_terms_csv(path);
 }
 
+// -------- subjet-pT moment terms (R, n) -------------------------------
+// One subjet term per CSV row: g = Sum_{subjets at radius R} (pT/norm)^n.
+// The compiled default (used only to bootstrap a new bin's CSV file, like
+// default_eec_terms()): R = 0.10 and 0.20, n = 1..12.
+inline std::vector<SubjetMomentSpec> default_subjet_moments() {
+    const std::vector<double> powers = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    return { { 0.10, powers }, { 0.20, powers } };
+}
+
+// Write a bin's subjet terms to a CSV file: header "R,n", one (R, n) row per
+// term, radius by radius.
+inline void write_subjet_terms_csv(const std::string& path,
+                                   const std::vector<SubjetMomentSpec>& moments) {
+    std::ofstream out(path);
+    if (!out) {
+        std::fprintf(stderr,
+            "ERROR: could not open '%s' for writing subjet terms.\n", path.c_str());
+        std::exit(1);
+    }
+    out << "R,n\n";
+    for (const SubjetMomentSpec& sm : moments)
+        for (const double n : sm.powers) out << sm.R << "," << n << "\n";
+}
+
+// Read a bin's subjet terms from a CSV file (header "R,n", one row per term:
+// subjet radius R, pT power n), with the tolerances and strictness of
+// read_basis_csv_rows(). Rows are grouped by radius, in the order each radius
+// first appears, keeping the order of the powers. R must be positive and a
+// multiple of 0.01, since subjets are looked up by round(R * 100) (see
+// JetData::radius_tag); anything else aborts.
+inline std::vector<SubjetMomentSpec> read_subjet_terms_csv(const std::string& path) {
+    std::vector<SubjetMomentSpec> moments;
+    for (const std::vector<std::string>& f : read_basis_csv_rows(path, 2, "R,n", "subjet terms")) {
+        const double R = std::stod(f[0]);
+        const double n = std::stod(f[1]);
+        if (!(R > 0.0) || std::fabs(R * 100.0 - std::lround(R * 100.0)) > 1e-6) {
+            std::fprintf(stderr,
+                "ERROR: %s: subjet radius R = %g must be positive and a multiple "
+                "of 0.01.\n", path.c_str(), R);
+            std::exit(1);
+        }
+        auto it = std::find_if(moments.begin(), moments.end(), [&](const SubjetMomentSpec& sm) {
+            return JetData::radius_tag(sm.R) == JetData::radius_tag(R);
+        });
+        if (it == moments.end()) moments.push_back({ R, { n } });
+        else it->powers.push_back(n);
+    }
+    return moments;
+}
+
+// Path of this bin's subjet terms CSV ("Unbiasing.SubjetTermsFile" in the
+// shared TEnv config file), or "" if the key is absent (an older config that
+// only has "Unbiasing.SubjetRadii", see unbias_weights.cc).
+inline std::string subjet_terms_file_from_config(const std::string& config_file) {
+    TEnv env(config_file.c_str());
+    if (!env.Lookup("Unbiasing.SubjetTermsFile")) return "";
+    return env.GetValue("Unbiasing.SubjetTermsFile", "");
+}
+
 // =====================================================================
 //  >>> EDIT HERE to change the basis <<<
 // ---------------------------------------------------------------------
@@ -532,7 +605,7 @@ inline std::vector<EECTermSpec> read_eec_terms_from_config(const std::string& co
 // `eec_terms` and `subjet_moments` below are likewise only compiled-in
 // starting points -- unbias_weights.cc unconditionally overwrites both
 // from this bin's shared config file (read_eec_terms_from_config() /
-// read_subjet_radii()) before calling build_basis(), so in practice these
+// read_subjet_terms_csv()) before calling build_basis(), so in practice these
 // two fields' compiled values are never actually used by unbias_weights.cc;
 // build_basis() aborts if use_eec is on but eec_terms ends up empty, the
 // same way it already does for the two norms.
@@ -547,11 +620,7 @@ struct BasisConfig {
     // ---- Subjet-pT moment family ----
     double                        subjet_norm = 0.0;  // MUST be set from unbiasing_config.env; g = sum (pT/subjet_norm)^n
     // Any number of radii, each with its own list of powers.
-    std::vector<SubjetMomentSpec> subjet_moments = {
-        { 0.10, { 1,2,3, 4, 5, 6, 7, 8, 9, 10,11,12} },
-        { 0.20, { 1,2,3, 4, 5, 6, 7, 8, 9, 10,11,12} }
-
-    };
+    std::vector<SubjetMomentSpec> subjet_moments = default_subjet_moments();
 };
 
 // Assemble the basis from a configuration.  Order: EEC terms first (if

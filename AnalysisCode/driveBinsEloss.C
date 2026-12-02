@@ -26,8 +26,8 @@ void driveBinsEloss(const char* inputDirArg = "") {
   const double p = 8.0, d = 0.1;       // power-law parameters, ignored
   const unsigned rngSeed = 12345;      // same seed for every bin: the same particles are removed
   const double binCenter = -1.0;       // midpoint of the pT window
-  const char* subjetRadii = "0.10,0.20";
-  const char* eecTermsFile = "eec_terms_example.csv";
+  const char* subjetTermsFile = "subjet_basis.csv";   // subjet (R, n) terms, see BASIS.md
+  const char* eecTermsFile = "eec_basis.csv";         // EEC (A, B, m, E) terms, see BASIS.md
   const int biasType = 3;              // particle removal
   const char* envFill = gSystem->Getenv("UNBIAS_FILL");
   const int fillMode = (envFill && envFill[0]) ? std::atoi(envFill) : 0;   // 1 = no removal
@@ -65,7 +65,7 @@ void driveBinsEloss(const char* inputDirArg = "") {
     const TString out = filesDir + "/startBasis_" + bin + tag + ".root";
     startBasis(inputDir, out, b[0], b[1], p, d, rngSeed, binCenter,
                filesDir + "/unbiasing_config_" + bin + tag + ".env",
-               subjetRadii, eecTermsFile, unbiasRootPlotDir(plotsDir),
+               subjetTermsFile, eecTermsFile, unbiasRootPlotDir(plotsDir),
                biasType, 0.0, es->sigma, 1.0, fillMode, 62.5, es->epsBar);
     unbiasMplStartBasisPlot(out, plotsDir);
   }

@@ -16,15 +16,16 @@ subjet reclustering now happens entirely inside the unbiasing code
 The basis is configurable and may mix two families in any combination
 (`AnalysisCode/basis_functions.h`):
 
-1. **Subjet-pT moments** (the default) — for one or more subjet radii R,
+1. **Subjet-pT moments** — for one or more subjet radii R,
 
-       g_n = Σ_subjets (pT_subjet)^n ,   n = 3, 4, ..., 10   (8 functions per radius)
+       g = Σ_subjets (pT_subjet / norm)^n
 
-   These consume the C/A subjets that `PYTHIA/ppjets_root.cc` already clustered
-   at ntuple-production time and stored in the `subjet_pt_R0pXX` branches
-   (R = 0.01 … 0.20), where available. Otherwise `AnalysisCode/subjet_basis.h`
-   reclusters them on the fly from constituents using one of two
-   interchangeable engines (see "Subjet reclustering" below).
+   one function per (R, n) row of the subjet terms CSV
+   (`AnalysisCode/subjet_basis.csv`: R = 0.10, 0.20 and n = 1, …, 12).
+   The run scripts recluster the C/A subjets from the constituents with
+   FastJet (`--subjet-source fastjet`, `AnalysisCode/subjet_basis.h`); stored
+   `subjet_pt_R0pXX` branches are read only with `--subjet-source precomputed`
+   or `auto` (see "Subjet reclustering" below).
 
 2. **Energy correlators** (on by default; `--basis-eec off` to disable) —
 
@@ -36,21 +37,23 @@ The basis is configurable and may mix two families in any combination
 
 Change the compiled default basis by editing `BasisConfig` in
 `basis_functions.h`, or override per-run via `--subjet-radii` /
-`--subjet-R` / `--subjet-powers` / `--basis-eec` flags. **In normal use,
+`--subjet-R` / `--subjet-powers` / `--subjet-terms` / `--basis-eec` flags. **In normal use,
 neither the compiled defaults nor these flags are what actually sets the
-subjet radii or EEC term grid** — those come from each bin's config file
-and CSV (below); the flags are overrides on top of that.
+subjet terms or EEC term grid** — those come from each bin's config file
+and CSV files (below); the flags are overrides on top of that. See
+`AnalysisCode/BASIS.md` for the basis actually used and where each piece is
+in the code.
 
 `unbias_weights.cc` writes the per-jet basis values it fit into its output
 (`tweights.g_basis`, `tbasis_target.g_basis`, labels in `meta.basis_labels`), so
 the validation plots always match the fitted basis without re-deriving it.
 
-## Per-bin configuration (subjet radii, EEC terms, bin center)
+## Per-bin configuration (subjet terms, EEC terms, bin center)
 
 Every pT bin has its own small TEnv config file (default name
 `unbiasing_config.env`), written once by `startBasis.C` at the point the
 bin's pT window is defined, and read back by every downstream tool
-(`basis_functions.h`'s `read_bin_center()` / `read_subjet_radii()` /
+(`basis_functions.h`'s `read_bin_center()` / `read_subjet_terms_csv()` /
 `read_eec_terms_from_config()`). All three are **strict**: if the config
 file or a required key is missing, the read aborts with a clear error
 rather than silently falling back to some hard-coded number. There is no
@@ -62,16 +65,20 @@ The config file carries:
   midpoint of `[pTLow,pTHigh]`, or set explicitly via `startBasis.C`'s
   `binCenter` argument).
 - `Unbiasing.PtLow` / `Unbiasing.PtHigh` — the bin's pT window.
-- `Unbiasing.SubjetRadii` — a comma list of subjet radii for this bin
-  (e.g. `"0.10,0.20"`).
+- `Unbiasing.SubjetTermsFile` — path to this bin's subjet terms, a small CSV
+  file with header `R,n` (subjet radius, pT power) and one term per row; the
+  drivers use `AnalysisCode/subjet_basis.csv`. Configs written by an older
+  `startBasis.C` carry `Unbiasing.SubjetRadii` (a comma list of radii)
+  instead, each radius paired with `--subjet-powers`.
 - `Unbiasing.EECTermsFile` — path to this bin's EEC term grid, a small CSV
   file with header `A,B,m,E` and one term per row. If `startBasis.C` isn't
   given a path, it auto-generates one next to the config file from a
-  compiled default grid, which can then be hand-edited for that bin.
+  compiled default grid, which can then be hand-edited for that bin. The
+  drivers use `AnalysisCode/eec_basis.csv`.
 
-`--subjet-radii` / `--subjet-R` / `--subjet-powers` can still override the
-config-file radii/powers on the command line; there is no CLI override for
-the EEC term grid — edit that bin's CSV file instead.
+`--subjet-terms <csv>` replaces the config-file subjet terms; `--subjet-radii` /
+`--subjet-R` / `--subjet-powers` rebuild them as radii × powers. There is no
+CLI override for the EEC term grid — edit that bin's CSV file instead.
 
 ## Subjet reclustering
 
@@ -236,7 +243,7 @@ Outputs, per bin (in `Output/files/`, the plot in `Output/plots/`):
     the target sample's jet kinematics directly, with no changes needed
     here.
 - `unbiasing_config_<bin>.env`: the shared TEnv config for this bin
-  (`BinCenter`/`PtLow`/`PtHigh`/`SubjetRadii`/`EECTermsFile`)
+  (`BinCenter`/`PtLow`/`PtHigh`/`SubjetTermsFile`/`EECTermsFile`)
 - `jetPtShift_TChainReader_<date>.pdf`
 
 ### 2) Compute unbiasing weights, per pT bin
@@ -358,8 +365,11 @@ expected ratio for both bias types.
 - `AnalysisCode/runLognormal.sh`: full log-normal chain (samples, unbiasing weights, plots) for both pT bins
 - `AnalysisCode/BIAS.md`: how the power-law and log-normal pT biases are applied
 - `AnalysisCode/plot_pt_bias.ipynb`: biased vs unbiased pT spectrum and expected ratio, for both bias types
+- `AnalysisCode/BASIS.md`: the basis functions used in the fit, their cuts and normalisation, and where each is in the code
+- `AnalysisCode/eec_basis.csv`: EEC term grid used by the drivers (`A,B,m,E`)
+- `AnalysisCode/subjet_basis.csv`: subjet terms used by the drivers (`R,n`)
 - `AnalysisCode/eec_terms_example.csv`: example per-bin EEC term grid (reproduces the original compiled default grid)
-- `AnalysisCode/basis_functions.h`: configurable basis framework (subjet moments + EEC), per-bin config-file readers (`read_bin_center`/`read_subjet_radii`/`read_eec_terms_from_config`), EEC terms CSV reader/writer
+- `AnalysisCode/basis_functions.h`: configurable basis framework (subjet moments + EEC), per-bin config-file readers (`read_bin_center`/`read_subjet_terms_csv`/`read_eec_terms_from_config`), EEC and subjet terms CSV readers/writers
 - `AnalysisCode/subjet_basis.h`: subjet reclustering — two interchangeable C/A engines (homemade, standalone-FastJet); requires linking against FastJet
 - `AnalysisCode/jet_observables.h`: jet-substructure **crosscheck-only** observables used by `plot_unbias_weights.cc` (never the fit) — Soft Drop R_g/k_T (base FastJet only), N-subjettiness (optional fastjet-contrib), and the broadening/generalised-angularity width
 - `AnalysisCode/unbias_weights.cc`: learn unbiasing weights (Adam optimizer); also forwards jet-level `eta`/`phi`/`mass` into its output when the source tree has them
@@ -373,14 +383,15 @@ expected ratio for both bias types.
 ## Notes
 - `--adam-lr auto` (default) computes a safe learning rate based on max |g|.
 - `--subjet-R` (default 0.1) selects a single subjet radius; `--subjet-radii`
-  takes a comma-separated list. If neither is passed, the subjet radii come
-  from `--config`'s `Unbiasing.SubjetRadii` instead.
+  takes a comma-separated list, each radius with `--subjet-powers`. If neither
+  is passed, the subjet terms come from `--subjet-terms`, or else from
+  `--config`'s `Unbiasing.SubjetTermsFile` (older configs: `Unbiasing.SubjetRadii`).
 - `--subjet-source` (`auto` | `precomputed` | `recluster` | `fastjet`)
   chooses whether to read the stored subjet branches, recluster with the
   homemade C/A engine, or recluster with the standalone-FastJet engine.
 - `--config <file>` (default `unbiasing_config.env`) selects the per-bin TEnv
-  config file; it must carry `Unbiasing.BinCenter`, `Unbiasing.SubjetRadii`,
-  and `Unbiasing.EECTermsFile`, or the run aborts.
+  config file; it must carry `Unbiasing.BinCenter`, `Unbiasing.SubjetTermsFile`
+  (or `Unbiasing.SubjetRadii`), and `Unbiasing.EECTermsFile`, or the run aborts.
 - `--mode debug` prints per-iteration gradient and covariance diagnostics.
 - For array-style trees, `nJets` + arrays are expected; for flat trees, `pt` is a scalar.
 - `plot_unbias_weights.cc`'s jet-substructure crosscheck flags: `--jet-R`
